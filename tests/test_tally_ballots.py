@@ -102,3 +102,69 @@ def test_tally_with_options_merges_fragmented_stances():
 def test_tally_without_options_unchanged():
     ballots = [{"stance": "Yes", "ok": True}, {"stance": "yes", "ok": True}]
     assert tb.tally(ballots)["counts"] == {"Yes": 2}
+
+
+# ── markdown-decorated ballot lines (models bold the keyword, bullet it, quote it) ──
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("line", [
+    "**BALLOT:** stance=C | confidence=4 | reason=r",
+    "**BALLOT**: stance=C | confidence=4 | reason=r",
+    "**BALLOT: stance=C | confidence=4 | reason=r**",
+    "### BALLOT: stance=C | confidence=4 | reason=r",
+    "- BALLOT: stance=C | confidence=4 | reason=r",
+    "> `BALLOT: stance=C | confidence=4 | reason=r`",
+    "BALLOT: stance: C | confidence: 4 | reason: r",
+])
+def test_parse_tolerates_markdown_decoration(line):
+    b = tb.parse_ballot("Analysis.\n\n" + line)
+    assert (b["ok"], b["stance"], b["confidence"], b["reason"]) == (True, "C", 4, "r")
+
+
+def test_reason_keeps_its_own_punctuation():
+    b = tb.parse_ballot("BALLOT: stance=B | confidence=3 | reason=ratio is 2:1, snake_case = fine")
+    assert b["reason"] == "ratio is 2:1, snake_case = fine"
+
+
+# ── explicit abstentions ──
+
+def test_explicit_abstain_is_an_abstention_not_a_stance():
+    stances = ["ABSTAIN", "Abstain", "ABSTAIN - need more data", "A", "A"]
+    ballots = [{"stance": s, "confidence": 3, "ok": True} for s in stances]
+    ballots.append({"stance": None, "confidence": None, "ok": False})
+    t = tb.tally(ballots, options=["A", "B", "C"])
+    assert t["counts"] == {"A": 2}
+    assert t["abstain"] == 4
+    assert t["leader"] == "A"
+    assert t["total"] == 6
+
+
+# ── a single-letter option must not match the English article ──
+
+@pytest.mark.parametrize("stance", [
+    "Neither, find a third path",
+    "Negotiate a delayed start",
+    "Reject A, back B",
+    "Not A; C",
+    "A phased approach",
+    "Prefer option A over option B",
+])
+def test_ambiguous_stance_is_not_forced_onto_an_option(stance):
+    assert tb.canonicalize_stance(stance, ["A", "B", "C"]) is None
+
+
+def test_explicit_option_mention_is_canonicalized():
+    opts = ["A", "B", "C"]
+    assert tb.canonicalize_stance("Take a phased approach (Option B)", opts) == "B"
+    assert tb.canonicalize_stance("A: relocate", opts) == "A"
+    assert tb.canonicalize_stance("A (Relocate)", opts) == "A"
+    assert tb.canonicalize_stance("Option A relocate now", opts) == "A"
+
+
+def test_ambiguous_stance_keeps_its_own_bucket():
+    ballots = [{"stance": "Reject A, back B", "confidence": 3, "ok": True},
+               {"stance": "B", "confidence": 4, "ok": True}]
+    t = tb.tally(ballots, options=["A", "B", "C"])
+    assert t["counts"] == {"Reject A, back B": 1, "B": 1}

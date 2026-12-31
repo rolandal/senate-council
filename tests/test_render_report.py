@@ -169,3 +169,175 @@ def test_degrades_without_senate_blocks():
                           raw_title="Q?", mode="Styles", tier="n/a")
     assert "{{" not in out["html"]
     assert "Do B" in out["html"]
+
+
+# ───────── review fixes: the vote block follows the real tally ─────────
+
+import json  # noqa: E402
+
+import pytest  # noqa: E402
+
+
+def _render(b, **kw):
+    args = dict(template=TEMPLATE, slug="x", date="2026-06-26", raw_title="Q?", mode="Senate", tier="Tiered")
+    args.update(kw)
+    return rr.build_report(b, **args)
+
+
+def _vote_card(html):
+    start = html.index('class="vote-card"')
+    return html[start:html.index("</ul>", start)]
+
+
+def test_vote_block_renders_a_yes_no_ballot():
+    b = bundle()
+    b["tally"] = {"counts": {"YES": 30, "NO": 6}, "abstain": 2, "total": 38, "leader": "YES",
+                  "confidence_by_stance": {}}
+    html = _render(b)["html"]
+    vote = _vote_card(html)
+    assert '<span class="vote-key">YES</span>' in vote and '<span class="vote-tally">30' in vote
+    assert '<span class="vote-key">NO</span>' in vote and '<span class="vote-tally">6' in vote
+    assert '<span class="vote-key">ABSTAIN</span>' in vote and '<span class="vote-tally">2' in vote
+    assert "Gentle foundations" not in html and "Hold course" not in html
+
+
+def test_explicit_and_unparseable_abstentions_are_summed():
+    b = bundle()
+    b["tally"]["counts"]["ABSTAIN"] = 1   # older bundles counted explicit abstentions here
+    b["tally"]["abstain"] = 2             # tally_ballots.py reports them here
+    vote = _vote_card(_render(b)["html"])
+    assert vote.count('<span class="vote-key">ABSTAIN</span>') == 1
+    assert '<span class="vote-tally">3' in vote
+
+
+def test_stance_labels_are_escaped():
+    b = bundle()
+    b["stanceLabels"] = {"B": "Stay<img src=x onerror=alert(1)>"}
+    html = _render(b)["html"]
+    assert "<img src=x" not in html
+    assert "Stay&lt;img" in html
+
+
+def test_slug_and_mode_are_escaped():
+    html = _render(bundle(), slug='x"><img src=x onerror=alert(1)>',
+                   mode="Senate<script>alert(1)</script>")["html"]
+    assert "<img src=x" not in html
+    assert "<script>alert(1)" not in html
+
+
+# ───────── non-voting modes carry no vote furniture ─────────
+
+def _styles_bundle():
+    verdict = "## Where the Council Agrees" + bundle()["verdict"].split("## Where the Council Agrees", 1)[1]
+    return {"framed": "CORE DECISION: test.",
+            "members": [{"label": "The Contrarian", "kind": "style", "content": "Hard truth."},
+                        {"label": "The Executor", "kind": "style", "content": "Ship the small version."}],
+            "reviews": [], "verdict": verdict}
+
+
+def _render_styles(**kw):
+    args = dict(template=TEMPLATE, slug="x", date="2026-06-26", raw_title="Q?", mode="Styles", tier="Express")
+    args.update(kw)
+    return rr.build_report(_styles_bundle(), **args)
+
+
+def test_non_voting_run_has_no_vote_furniture():
+    out = _render_styles()
+    html, transcript = out["html"], out["transcript"]
+    assert "Vote A" not in html and "Top-option share" not in html and "Leading option" not in html
+    assert 'class="stance' not in html
+    assert "## The Vote" not in transcript and "### Ballots" not in transcript
+    assert "Option None" not in transcript and "_Reason: —_" not in transcript
+    assert "Hard truth." in html and "Ship the small version." in transcript
+
+
+def test_simulated_tier_is_disclosed_in_the_html():
+    html = _render_styles(mode="Models", tier="SIMULATED")["html"]
+    assert 'class="mode-banner simulated"' in html
+    assert "SIMULATED" in html
+
+
+def test_null_anon_map_renders():
+    b = bundle()
+    b["anonMap"] = None      # express mode skips anonymization
+    assert "The Recommendation" in _render(b)["html"]
+
+
+# ───────── verdict parsing ─────────
+
+def test_subheading_stays_inside_its_section():
+    b = bundle()
+    b["verdict"] = b["verdict"].replace("## The Recommendation\nDo **B**.",
+                                        "## The Recommendation\n### Short answer\nDo **B**.")
+    html = _render(b)["html"]
+    assert "Do <strong>B</strong>" in html   # the panel used to come out empty
+    assert "###" not in html
+
+
+def test_numbered_list_with_blank_lines_is_one_list():
+    out = rr.md_block("1. one\n\n2. two\n\n3. three")
+    assert out.count("<ol>") == 1 and out.count("<li>") == 3
+
+
+# ───────── CLI guards ─────────
+
+def _run_cli(monkeypatch, tmp_path, b, *extra):
+    bf = tmp_path / "bundle.json"
+    bf.write_text(json.dumps(b))
+    out_dir = tmp_path / "out"
+    monkeypatch.setattr(sys, "argv", ["render_report.py", "--bundle-file", str(bf), "--raw-title", "Q?",
+                                      "--out-dir", str(out_dir), *extra])
+    rr.main()
+    return out_dir
+
+
+def test_cli_requires_mode_for_a_bundle_without_committees(monkeypatch, tmp_path):
+    """Defaulting to Senate would label a Styles run a Senate in the banner and the index."""
+    with pytest.raises(SystemExit) as e:
+        _run_cli(monkeypatch, tmp_path, _styles_bundle(), "--slug", "x")
+    assert e.value.code not in (0, None)
+    assert not list(tmp_path.rglob("council-*"))
+
+
+def test_cli_defaults_to_senate_when_the_bundle_has_committees(monkeypatch, tmp_path):
+    out_dir = _run_cli(monkeypatch, tmp_path, bundle(), "--slug", "x")
+    assert len(list(out_dir.glob("council-*"))) == 2
+
+
+def test_cli_rejects_a_slug_that_escapes_the_out_dir(monkeypatch, tmp_path):
+    with pytest.raises(SystemExit) as e:
+        _run_cli(monkeypatch, tmp_path, bundle(), "--slug", "x/../../escaped")
+    assert e.value.code not in (0, None)
+    assert not list(tmp_path.rglob("*escaped*"))
+
+
+def test_cli_fails_loudly_when_the_verdict_has_no_recommendation(monkeypatch, tmp_path):
+    b = bundle()
+    b["verdict"] = b["verdict"].replace("## ", "**").replace("\n\n**", "**\n\n**")   # bold headers, not ##
+    with pytest.raises(SystemExit) as e:
+        _run_cli(monkeypatch, tmp_path, b, "--slug", "x")
+    assert e.value.code not in (0, None)
+    assert not list(tmp_path.rglob("council-*"))
+
+
+def test_cli_takes_the_title_from_the_bundle(monkeypatch, tmp_path):
+    """A question on the command line is shell-interpolated: "$97 vs $497" arrives as "7 vs 97"."""
+    b = bundle()
+    b["rawTitle"] = "Should I price at $97 or $497?"
+    bf = tmp_path / "bundle.json"
+    bf.write_text(json.dumps(b))
+    monkeypatch.setattr(sys, "argv", ["render_report.py", "--bundle-file", str(bf), "--slug", "x",
+                                      "--out-dir", str(tmp_path / "out")])
+    rr.main()
+    html = next((tmp_path / "out").glob("council-*.html")).read_text()
+    assert "Should I price at $97 or $497?" in html
+
+
+def test_cli_needs_a_title_from_somewhere(monkeypatch, tmp_path):
+    bf = tmp_path / "bundle.json"
+    bf.write_text(json.dumps(bundle()))
+    monkeypatch.setattr(sys, "argv", ["render_report.py", "--bundle-file", str(bf), "--slug", "x",
+                                      "--out-dir", str(tmp_path / "out")])
+    with pytest.raises(SystemExit) as e:
+        rr.main()
+    assert e.value.code not in (0, None)

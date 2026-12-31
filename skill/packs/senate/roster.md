@@ -19,8 +19,10 @@ The Senate seats are the **union** of:
 - **Figures** — every file in `packs/figures/*.md` (excluding `triads.md`). ~23 seats, `kind: figure`.
 - **Styles** — every lens in `packs/styles/default.md` + `packs/styles/extras.md`,
   **excluding The Advocate** (it is not part of the standing union). ~8 seats,
-  `kind: style`.
-- **Models** — every seat in `packs/models/roster.md`. ~5 seats, `kind: model`.
+  `kind: style`. A local overlay (SKILL.md → Stage 0E) may swap some of these lenses
+  for its own pack on its triggers: swap, do not stack.
+- **Models** — every seat in the models roster (the refreshed copy in the council
+  home if there is one, else `packs/models/roster.md`). ~5 seats, `kind: model`.
 
 Each seat is `{label, kind, source}`. Total ≈ 36.
 

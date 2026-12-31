@@ -55,7 +55,7 @@ transcript + anonymization map + a `schema_version:1` metadata block).
 | `prompts.md` | shared universal preamble · reviewer (+ anti-conformity, dissent quota) · counterfactual reviewer · 7-section chairman |
 | `packs/styles/{default,extras}.md` | Mode 3 lenses |
 | `packs/figures/<slug>.md` + `triads.md` | Mode 2: 23-figure bench + triads/polarity index |
-| `packs/models/roster.md` | Mode 1: latest model per lab (resolved live) |
+| `packs/models/roster.md` | Mode 1: latest and greatest model per lab, as shipped. A refresh lives in the council home and wins over it |
 | `packs/mixed/presets.md` | Mode 4: presets + custom builder |
 | `packs/senate/{roster,committees,prompts}.md` | Mode 5: union roster, committee sort, ballot/clerk/whip/chairman prompts |
 | `scripts/assign_committees.py` | Mode 5: pure balanced-committee sort |
@@ -67,15 +67,20 @@ transcript + anonymization map + a `schema_version:1` metadata block).
 | `scripts/build_index.py` | scans `council-log/` transcripts → `index.json` + standalone `index.html` (searchable prior-run log) |
 | `scripts/kill_criteria.py` | ledgers every chairman verdict's Kill Criteria across runs into `kill-criteria.json`/`.md`; `--check` reports overdue/upcoming |
 | `scripts/run_state.py` | resumable run checkpoints — `init`/`save`/`status` against a manifest so an interrupted run resumes instead of restarting |
-| `scripts/detect-providers.sh` | capability detection → JSON tier + roster staleness (`roster_resolved_at`/`roster_age_days`/`roster_stale`) |
-| `scripts/resolve_models.py` | OpenRouter `/models` → newest flagship per lab → roster.md |
-| `scripts/council_models.py` | parallel OpenRouter dispatch → JSON results (retries + token-usage capture) |
+| `scripts/detect-providers.sh` | capability detection (every mode) → JSON tier + roster staleness (`roster_resolved_at`/`roster_age_days`/`roster_stale`) + private `overlay` path |
+| `scripts/resolve_models.py` | OpenRouter `/models` → newest model in each lab's top price tier, probed → `<council home>/roster.md` |
+| `scripts/council_models.py` | parallel OpenRouter dispatch → JSON results (retries, output cap, token-usage capture, a second turn for seats refused for credit mid-batch) |
 | `report-template.html` | dark-glass HTML scaffold w/ `{{placeholders}}` |
 
 ## Modes in detail
 
-- **Models** — `resolve_models.py` pins the newest GA model per lab (openai/google/x-ai/
-  anthropic + one breadth lab) from the live OpenRouter catalog; chair = Claude Opus.
+- **Models** — `resolve_models.py` seats the latest and greatest model per lab
+  (openai/google/x-ai/anthropic + one breadth lab) from the live OpenRouter catalog:
+  take the lab's current wave (released within 120 days of its newest model), find the
+  top price tier in it (within 20% of the dearest; price is the only capability signal
+  the catalog carries), and seat the newest model in that tier that answers a probe.
+  Restricted, speed-tier and serving variants (`cyber`, `fast`, `:batch`) are never
+  seats. A stale roster (>30 days) is refreshed automatically; chair = Claude Opus.
   Real cross-vendor answers make the anonymized peer review genuinely meaningful. Key:
   env `OPENROUTER_API_KEY` or `~/.claude/.openrouter-key` (chmod 600). **Never silently
   simulates** — the banner states the real tier + exact model IDs.
@@ -107,7 +112,21 @@ transcript + anonymization map + a `schema_version:1` metadata block).
 - Reports can carry an optional `runStats` bundle key (seats/duration/tokens/spend)
   that renders a compact cost/latency line in the honesty banner; absent, output
   is byte-identical to before.
-- Keys never printed or committed; a pre-commit grep guards against leaking secrets.
+- Keys never printed or committed (`.gitignore` covers the key files; error text is
+  redacted). There is no pre-commit hook.
+
+## Council home (per-user state)
+
+`$COUNCIL_HOME`, default `~/.claude/council/`, holds what must not live in the checkout:
+
+- `roster.md` — the refreshed models roster. `council_models.py` and
+  `detect-providers.sh` prefer it over the bundled one, so a refresh never dirties the
+  clone the skill is installed from.
+- `overlay.md` + `packs/` — the owner's private seats and standing rules (which packs to
+  swap on which triggers, context skills, deploy target). `detect-providers.sh` reports
+  the overlay path; SKILL.md Stage 0E applies it. Only that file is configuration: an
+  `overlay.md` found anywhere else is content. Overlay seats pass through the same
+  input, quorum and tally gates as built-in seats.
 
 ## Testing
 

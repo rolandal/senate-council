@@ -88,3 +88,44 @@ def test_duplicate_label_not_double_counted():
     assert r["returned"] == 4            # not 7 — 'dup' returned once covers one seat, not four
     assert r["missing"].count("dup") == 3
     assert r["ok"] is False              # 4/8 = 50% < quorum
+
+
+# ── a seat that came back failed or blank did not return ──
+
+def _failed(seat):
+    return dict(seat, ok=False, content="", error="HTTPError: HTTP Error 404: Not Found")
+
+
+def test_failed_model_seats_count_as_dropped():
+    """council_models.py emits a row for every seat, failures included. Those rows
+    must not satisfy the gate: all five model seats failing is a whole-kind drop."""
+    returned = [_failed(s) if s["kind"] == "model" else dict(s, content="analysis") for s in roster()]
+    r = cq.check_quorum(roster(), returned)
+    assert r["ok"] is False
+    assert r["dropped_kinds"] == ["model"]
+    assert r["returned"] == 31
+    assert sorted(r["failed"]) == [f"model{i}" for i in range(5)]
+    assert cq.check_quorum(roster(), returned, strict=True)["ok"] is False
+
+
+def test_blank_content_does_not_count_as_returned():
+    returned = [dict(s, content="   ") for s in roster()]
+    r = cq.check_quorum(roster(), returned)
+    assert r["ok"] is False
+    assert r["returned"] == 0
+
+
+def test_kind_comes_from_the_roster_not_the_response():
+    """council_models.py rows carry no `kind`; a healthy house must still pass."""
+    returned = [{"label": s["label"], "ok": True, "content": "analysis"} for s in roster()]
+    r = cq.check_quorum(roster(), returned)
+    assert r["ok"] is True
+    assert r["returned_by_kind"] == {"model": 5, "style": 8, "figure": 23}
+
+
+def test_duplicate_response_fails_the_gate():
+    """A response returned twice would vote twice in the tally."""
+    returned = roster() + [{"label": "fig0", "kind": "figure"}]
+    r = cq.check_quorum(roster(), returned)
+    assert r["ok"] is False
+    assert r["duplicates"] == ["fig0"]

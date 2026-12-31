@@ -26,10 +26,15 @@ Bundle schema (keys optional unless noted):
   values rendered as-is)
   convergence (float) · stanceLabels {letter: label} (overrides default A/B/C names)
 
-  python3 render_report.py --bundle-file b.json --slug sleep-training-senate \
-      --raw-title "..." [--out-dir ~/council-log] [--date YYYY-MM-DD] \
-      [--mode Senate] [--tier Tiered] [--native-model "Sonnet 4.6"] \
-      [--model-ids "openai/gpt-5.5-pro,google/gemini-3.1-pro-preview,..."]
+  rawTitle (str) — the user's question for the report H1 (or pass --raw-title)
+
+  python3 render_report.py --bundle-file b.json --slug pricing-senate \
+      --mode Senate [--out-dir ~/council-log] [--date YYYY-MM-DD] \
+      [--tier Tiered] [--native-model "Sonnet 4.6"] \
+      [--model-ids "openai/...,google/...,..."]
+
+--mode is required unless the bundle has committees (then it defaults to Senate).
+--slug may only contain letters, digits, '.', '_' and '-'.
 """
 import argparse
 import datetime
@@ -42,12 +47,14 @@ from pathlib import Path
 KIND_ORDER = {"model": 0, "style": 1, "figure": 2}
 # (display label, css-slug) — colors live in the template stylesheet, not inline
 KIND_BADGE = {"figure": ("Figure", "figure"), "style": ("Lens", "lens"), "model": ("Model", "model")}
-# Fallback A/B/C labels ONLY. What A/B/C actually mean is question-specific —
-# every run should pass scenario labels via bundle["stanceLabels"] (e.g.
-# {"A": "Relocate", "B": "Stay put"}) naming THIS question's ballot options; those
-# override these per render. These defaults are a last resort, not a universal map.
-STANCE_LBL = {"A": "Hold course", "B": "Gentle foundations", "C": "Structured", "ABSTAIN": "Abstain"}
-VOTE_ORDER = ["A", "B", "C", "ABSTAIN"]
+# Only ABSTAIN has a universal label. What A/B/C (or YES/NO, or anything else) mean
+# is defined by each question's ballot options: pass them via bundle["stanceLabels"]
+# (e.g. {"A": "Relocate", "B": "Stay put"}). A stance with no label shows its key.
+STANCE_LBL = {"ABSTAIN": "Abstain"}
+# Colour slots defined in the template stylesheet. Stances take them in display
+# order; a fourth stance onward, and abstentions, use the neutral slot.
+_SLOTS = ("A", "B", "C")
+_NEUTRAL_SLOT = "ABSTAIN"
 
 # Only OUR template placeholders get cleared if left unfilled — never a stray
 # {{snake_case}} that legitimately appears inside advisor/verdict text.
@@ -67,8 +74,33 @@ def md_inline(t):
     return t
 
 
+_BULLET = r"^\s*[-*]\s+(.*)"
+_NUMBERED = r"^\s*\d+[.)]\s+(.*)"
+_HEADING = r"^\s*#{1,6}\s+(\S.*)"
+
+
+def _take_list(lines, i, pat):
+    """Collect list items matching `pat` from line i, allowing blank lines between
+    them (models often write "1. …", blank line, "2. …"). Returns (items, next_i)."""
+    items = []
+    while i < len(lines):
+        m = re.match(pat, lines[i])
+        if m:
+            items.append(md_inline(m.group(1)))
+            i += 1
+            continue
+        j = i
+        while j < len(lines) and not lines[j].strip():
+            j += 1
+        if i < j < len(lines) and re.match(pat, lines[j]):
+            i = j
+            continue
+        break
+    return items, i
+
+
 def md_block(text):
-    """Convert a markdown block (paragraphs, -, 1. lists) to html."""
+    """Convert a markdown block (paragraphs, sub-headings, -, 1. lists) to html."""
     if not text:
         return ""
     lines = text.strip().split("\n")
@@ -78,22 +110,21 @@ def md_block(text):
         if not ln.strip():
             i += 1
             continue
-        if re.match(r"^\s*[-*]\s+", ln):
-            items = []
-            while i < len(lines) and re.match(r"^\s*[-*]\s+(.*)", lines[i]):
-                items.append(md_inline(re.match(r"^\s*[-*]\s+(.*)", lines[i]).group(1)))
-                i += 1
+        heading = re.match(_HEADING, ln)
+        if heading:
+            out.append("<p><strong>" + md_inline(heading.group(1)) + "</strong></p>")
+            i += 1
+        elif re.match(_BULLET, ln):
+            items, i = _take_list(lines, i, _BULLET)
             out.append("<ul>" + "".join(f"<li>{x}</li>" for x in items) + "</ul>")
-        elif re.match(r"^\s*\d+[.)]\s+", ln):
-            items = []
-            while i < len(lines) and re.match(r"^\s*\d+[.)]\s+(.*)", lines[i]):
-                items.append(md_inline(re.match(r"^\s*\d+[.)]\s+(.*)", lines[i]).group(1)))
-                i += 1
+        elif re.match(_NUMBERED, ln):
+            items, i = _take_list(lines, i, _NUMBERED)
             out.append("<ol>" + "".join(f"<li>{x}</li>" for x in items) + "</ol>")
         else:
             para = [ln]
             i += 1
-            while i < len(lines) and lines[i].strip() and not re.match(r"^\s*([-*]|\d+[.)])\s+", lines[i]):
+            while (i < len(lines) and lines[i].strip()
+                   and not any(re.match(p, lines[i]) for p in (_BULLET, _NUMBERED, _HEADING))):
                 para.append(lines[i].rstrip())
                 i += 1
             out.append("<p>" + md_inline(" ".join(para)) + "</p>")
@@ -101,10 +132,11 @@ def md_block(text):
 
 
 def split_sections(v):
-    """Split a `## header` verdict into {lowercased-header: body}."""
+    """Split a `## header` verdict into {lowercased-header: body}. A `###` line is
+    a sub-heading inside its section, not a new section."""
     secs, cur, buf = {}, None, []
     for ln in (v or "").split("\n"):
-        h = re.match(r"^\s*#{1,3}\s+(.*)", ln)
+        h = re.match(r"^\s*#{1,2}\s+(.*)", ln)
         if h:
             if cur is not None:
                 secs[cur] = "\n".join(buf).strip()
@@ -209,22 +241,44 @@ def _normalize_review(r):
 
 
 # ───────────────────────── block builders ─────────────────────────
+def _vote_rows(tally):
+    """([(stance, count)] in display order, abstentions).
+
+    Stances come from the tally itself, so a YES/NO or open ballot renders as what
+    it was. Abstentions are the unparseable ballots (`tally["abstain"]`) plus any
+    explicit ones an older bundle counted under counts["ABSTAIN"].
+    """
+    counts = (tally or {}).get("counts") or {}
+    stances = sorted((k for k in counts if str(k).upper() != "ABSTAIN"), key=lambda k: str(k).casefold())
+    abstain = int((tally or {}).get("abstain") or 0)
+    abstain += sum(int(n or 0) for k, n in counts.items() if str(k).upper() == "ABSTAIN")
+    return [(k, int(counts[k] or 0)) for k in stances], abstain
+
+
+def _slot(stance, stances):
+    """CSS colour slot for a stance (see _SLOTS)."""
+    i = stances.index(stance) if stance in stances else len(_SLOTS)
+    return _SLOTS[i] if i < len(_SLOTS) else _NEUTRAL_SLOT
+
+
 def _vote_block(tally, vote_prose="", stance_lbl=STANCE_LBL):
     if not tally or not tally.get("total"):
         return ""
-    c = tally["counts"]
+    rows, abstain = _vote_rows(tally)
+    stances = [k for k, _ in rows]
     cb = tally.get("confidence_by_stance", {})
+    shown = [(k, n, _slot(k, stances)) for k, n in rows] + [("ABSTAIN", abstain, _NEUTRAL_SLOT)]
     seg = "".join(
-        f'<span class="vote-seg vote--{k}" style="flex:{c.get(k, 0)}" title="{k}: {c.get(k, 0)}"></span>'
-        for k in VOTE_ORDER if c.get(k, 0))
-    rows = "".join(
-        f'<li><span class="vote-dot vote--{k}"></span>'
-        f'<span class="vote-key">{k}</span>'
-        f'<span class="vote-lbl">{stance_lbl.get(k, k)}</span>'
-        f'<span class="vote-tally">{c.get(k, 0)}'
-        f'{("<span class=\"conf\">conf " + html.escape(str(cb.get(k))) + "</span>") if cb.get(k) else ""}'
-        f'</span></li>'
-        for k in VOTE_ORDER)
+        f'<span class="vote-seg vote--{slot}" style="flex:{n}" title="{html.escape(str(k))}: {n}"></span>'
+        for k, n, slot in shown if n)
+    legend = []
+    for k, n, slot in shown:
+        conf = f'<span class="conf">conf {html.escape(str(cb.get(k)))}</span>' if cb.get(k) else ""
+        legend.append(
+            f'<li><span class="vote-dot vote--{slot}"></span>'
+            f'<span class="vote-key">{html.escape(str(k))}</span>'
+            f'<span class="vote-lbl">{html.escape(str(stance_lbl.get(k, "")))}</span>'
+            f'<span class="vote-tally">{n}{conf}</span></li>')
     lead = tally.get("leader")
     lead = html.escape("/".join(lead) if isinstance(lead, list) else str(lead))
     total = html.escape(str(tally["total"]))
@@ -232,7 +286,7 @@ def _vote_block(tally, vote_prose="", stance_lbl=STANCE_LBL):
             f'<div class="vote-head"><h3>The Vote</h3>'
             f'<span class="vote-meta">{total} seats &middot; leader {lead}</span></div>'
             f'<div class="vote-bar">{seg}</div>'
-            f'<ul class="vote-legend">{rows}</ul>'
+            f'<ul class="vote-legend">{"".join(legend)}</ul>'
             f'{md_block(vote_prose)}</div>')
 
 
@@ -259,7 +313,8 @@ def _brief_cards(briefs):
     return '<h2>Committee Briefs</h2><div class="advisor-grid">' + "\n".join(cards) + "</div>"
 
 
-def _advisor_cards(members, stance_lbl=STANCE_LBL):
+def _advisor_cards(members, stance_lbl=STANCE_LBL, stances=()):
+    stances = list(stances)
     cards = []
     for m in _sorted_members(members):
         knd, slug = KIND_BADGE.get(m.get("kind"), ("?", "x"))
@@ -268,17 +323,21 @@ def _advisor_cards(members, stance_lbl=STANCE_LBL):
         else:
             body = (f'<p><em>Ballot only.</em> Load-bearing reason: '
                     f'{html.escape(m.get("reason") or "—")}</p>')
-        st = html.escape(m.get("stance") or "?")
-        conf = m.get("confidence")
-        conf_html = f"<small>{html.escape(str(conf))}</small>" if conf else ""
-        title = (stance_lbl.get(m.get("stance"), m.get("stance") or "?")
-                 + (f", confidence {conf}" if conf else ""))
+        stance = m.get("stance")
+        chip = ""
+        if stance:                       # modes 1-4 have no ballot, so no chip
+            conf = m.get("confidence")
+            conf_html = f"<small>{html.escape(str(conf))}</small>" if conf else ""
+            title = str(stance_lbl.get(stance) or stance) + (f", confidence {conf}" if conf else "")
+            slot = _NEUTRAL_SLOT if str(stance).upper() == "ABSTAIN" else _slot(stance, stances)
+            chip = (f'<span class="stance stance--{slot}" title="{html.escape(title)}">'
+                    f'{html.escape(str(stance))}{conf_html}</span>')
         headline = html.escape((m.get("reason") or "").strip())
         cards.append(
             f'<details class="advisor-card"><summary>'
             f'<span class="kind kind--{slug}">{knd}</span>'
             f'<span class="advisor-name">{html.escape(m.get("label", "?"))}</span>'
-            f'<span class="stance stance--{st}" title="{html.escape(title)}">{st}{conf_html}</span>'
+            f'{chip}'
             f'<span class="advisor-headline">{headline}</span>'
             f'</summary><div class="advisor-body">{body}</div></details>')
     return "\n".join(cards)
@@ -296,18 +355,26 @@ def _review_cards(reviews):
 
 
 def _scorecard(members, tally, conv):
-    c = (tally or {}).get("counts", {})
     nf = sum(1 for m in members if m.get("kind") == "figure")
     ns = sum(1 for m in members if m.get("kind") == "style")
     nm = sum(1 for m in members if m.get("kind") == "model")
-    lead = (tally or {}).get("leader")
+    kinds = (f'<div class="metric"><div class="v">{nf}·{ns}·{nm}</div>'
+             f'<div class="k">Figures · Lenses · Models</div></div>')
+    if not (tally or {}).get("total"):   # modes 1-4: nobody voted, so no vote metrics
+        return ('<div class="scorecard">'
+                f'<div class="metric"><div class="v">{len(members)}</div><div class="k">Seats</div></div>'
+                f'{kinds}</div>')
+    rows = _vote_rows(tally)[0][:len(_SLOTS)]
+    votes = "·".join(str(n) for _, n in rows)
+    keys = " · ".join(html.escape(str(k)) for k, _ in rows)
+    lead = tally.get("leader")
     lead = html.escape("/".join(lead) if isinstance(lead, list) else str(lead or "—"))
-    total = html.escape(str((tally or {}).get("total", len(members))))
+    total = html.escape(str(tally["total"]))
     return (
         '<div class="scorecard">'
         f'<div class="metric"><div class="v">{total}</div><div class="k">Seats voting</div></div>'
-        f'<div class="metric"><div class="v">{nf}·{ns}·{nm}</div><div class="k">Figures · Lenses · Models</div></div>'
-        f'<div class="metric"><div class="v">{c.get("A", 0)}·{c.get("B", 0)}·{c.get("C", 0)}</div><div class="k">Vote A · B · C</div></div>'
+        f'{kinds}'
+        f'<div class="metric"><div class="v">{votes}</div><div class="k">Vote {keys}</div></div>'
         f'<div class="metric"><div class="v">{lead}</div><div class="k">Leading option</div></div>'
         f'<div class="metric"><div class="v">{int(round((conv or 0) * 100))}%</div><div class="k">Top-option share</div></div>'
         '</div>')
@@ -363,14 +430,16 @@ def _banner(mode, tier, members, native_model, model_ids, run_stats=None):
     ids_code = f'<code>{html.escape(" · ".join(ids))}</code>' if ids else ""
     stats = run_stats_line(run_stats)
     stats_html = f'<span class="run-stats">{stats}</span>' if stats else ""
+    sim = " simulated" if "simulat" in tier.lower() else ""   # mode honesty: never hide a simulated run
     if mode.lower() == "senate":
-        return (f'<div class="mode-banner"><strong>SENATE &middot; {html.escape(tier)}</strong>'
+        return (f'<div class="mode-banner{sim}"><strong>SENATE &middot; {html.escape(tier)}</strong>'
                 f'<span>{len(members)} seats: {nf} figures + {ns} lenses '
                 f'(native, {html.escape(native_model)}) + {nm} real model seats</span>'
                 f'{ids_code}'
                 f'<span>Clerk / Whips / Reviewers / Chairman on Opus, max effort</span>'
                 f'{stats_html}</div>')
-    return (f'<div class="mode-banner"><strong>{html.escape(mode)}</strong>'
+    tier_html = f" &middot; {html.escape(tier)}" if tier.lower() not in ("", "tiered", "n/a") else ""
+    return (f'<div class="mode-banner{sim}"><strong>{html.escape(mode)}{tier_html}</strong>'
             f'<span>{len(members)} advisors</span>{ids_code}{stats_html}</div>')
 
 
@@ -380,14 +449,14 @@ def build_report(bundle, *, template, slug, date, raw_title,
                  timestamp=None):
     """Return {'html': ..., 'transcript': ...} for the given bundle."""
     members = [_normalize_member(m) for m in bundle.get("members", [])]
-    tally = bundle.get("tally", {})
+    tally = bundle.get("tally") or {}
     committees = bundle.get("committees") or []
     briefs = [_normalize_brief(b, committees, members) for b in (bundle.get("briefs") or [])]
     reviews = [_normalize_review(r) for r in (bundle.get("reviews") or [])]
     verdict = bundle.get("verdict", "")
     factions_raw = bundle.get("factions", "")
     framed = bundle.get("framed", "")
-    anon = bundle.get("anonMap", {})
+    anon = bundle.get("anonMap") or {}
     conv = bundle.get("convergence", 0)
     run_stats = bundle.get("runStats") or {}
     ts = timestamp or datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -406,7 +475,7 @@ def build_report(bundle, *, template, slug, date, raw_title,
         for k, v in sorted(anon.items()))
 
     repl = {
-        "{{slug}}": slug, "{{mode}}": mode, "{{timestamp}}": ts,
+        "{{slug}}": html.escape(slug), "{{mode}}": html.escape(mode), "{{timestamp}}": html.escape(ts),
         "{{question_raw}}": html.escape(raw_title),
         "{{question_framed}}": html.escape(framed),
         "{{mode_banner}}": _banner(mode, tier, members, native_model, model_ids, run_stats),
@@ -421,11 +490,11 @@ def build_report(bundle, *, template, slug, date, raw_title,
         "{{verdict_kill_criteria}}": md_block(_sec(S, "kill criteria")),
         "{{verdict_unknowns}}": md_block(_sec(S, "council doesn't know", "doesn't know", "does not know")),
         "{{committee_briefs}}": committee_briefs,
-        "{{advisor_cards}}": _advisor_cards(members, stance_lbl),
+        "{{advisor_cards}}": _advisor_cards(members, stance_lbl, [k for k, _ in _vote_rows(tally)[0]]),
         "{{review_cards}}": _review_cards(reviews),
         "{{anonymization_map}}": html.escape(anon_str),
         # legacy template-comment placeholders (kept fillable for safety)
-        "{{advisor_pack}}": mode,
+        "{{advisor_pack}}": html.escape(mode),
     }
     # strip the leading template instruction comment, then fill
     out = re.sub(r"^\s*<!--.*?-->\s*", "", template, count=1, flags=re.S)
@@ -461,7 +530,8 @@ def _build_transcript(bundle, *, slug, date, ts, mode, tier, members, committees
     if stats:
         t.append(f"**Run stats:** {stats}\n")
     t.append(f"## Framed Question\n\n```\n{framed}\n```\n")
-    t.append(f"## The Vote\n\n{bundle.get('tallyStr', '')}\n\n### Ballots\n\n{_ballot_table(members)}\n")
+    if (tally or {}).get("total") or any(m.get("stance") for m in members):   # modes 1-4 cast no ballots
+        t.append(f"## The Vote\n\n{bundle.get('tallyStr', '')}\n\n### Ballots\n\n{_ballot_table(members)}\n")
     if committees:
         t.append("## Committees\n\n" + "\n".join(
             f"- **Committee {i + 1}:** {', '.join(c)}" for i, c in enumerate(committees)) + "\n")
@@ -478,9 +548,11 @@ def _build_transcript(bundle, *, slug, date, ts, mode, tier, members, committees
         t.append("## Full Advisor Responses\n")
         for m in _sorted_members(members):
             if m.get("analysis"):
-                t.append(f"### {m.get('label')} ({m.get('kind')}) — Option {m.get('stance')} "
-                         f"(conf {m.get('confidence') or '–'})\n\n{m['analysis']}\n\n"
-                         f"_Reason: {m.get('reason') or '—'}_\n")
+                head = f"### {m.get('label')} ({m.get('kind')})"
+                if m.get("stance"):
+                    head += f" — Option {m.get('stance')} (conf {m.get('confidence') or '–'})"
+                reason = f"\n_Reason: {m['reason']}_\n" if m.get("reason") else ""
+                t.append(f"{head}\n\n{m['analysis']}\n{reason}")
     meta = {
         "schema_version": 1, "mode": mode.lower(), "tier_strategy": tier,
         "panel": {"figures": nf, "styles": ns, "models": nm, "total": len(members)},
@@ -495,20 +567,38 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bundle-file", required=True)
     ap.add_argument("--slug", required=True)
-    ap.add_argument("--raw-title", required=True, help="the user's question, for the report H1")
+    ap.add_argument("--raw-title", default=None,
+                    help="the user's question, for the report H1. Prefer the bundle key `rawTitle`: "
+                         "a question on the command line is shell-interpolated ($97, backticks).")
     ap.add_argument("--template", default=str(Path(__file__).resolve().parent.parent / "report-template.html"))
     ap.add_argument("--out-dir", default=os.environ.get("COUNCIL_LOG_DIR", str(Path.home() / "council-log")))
     ap.add_argument("--date", default=datetime.date.today().isoformat())
-    ap.add_argument("--mode", default="Senate")
+    ap.add_argument("--mode", default=None,
+                    help="Models | Figures | Styles | Mixed | Senate. Required unless the bundle has "
+                         "committees (then it defaults to Senate): the banner and index state it as fact.")
     ap.add_argument("--tier", default="Tiered")
     ap.add_argument("--native-model", default="Sonnet 4.6")
     ap.add_argument("--model-ids", default="", help="comma-separated OpenRouter model ids for the banner")
     args = ap.parse_args()
+    # slug and date become part of a file name, so they must not be able to leave --out-dir
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", args.slug) or ".." in args.slug:
+        ap.error("--slug may only contain letters, digits, '.', '_' and '-'")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args.date):
+        ap.error("--date must be YYYY-MM-DD")
 
     bundle = json.loads(Path(args.bundle_file).read_text())
+    mode = args.mode or ("Senate" if bundle.get("committees") else None)
+    if not mode:
+        ap.error("--mode is required for a bundle without committees (Models, Figures, Styles or Mixed)")
+    raw_title = args.raw_title or bundle.get("rawTitle")
+    if not raw_title:
+        ap.error("no title: set `rawTitle` in the bundle (preferred) or pass --raw-title")
+    if not _sec(split_sections(bundle.get("verdict", "")), "recommendation"):
+        raise SystemExit("render_report: the verdict has no '## The Recommendation' section, so the report "
+                         "would come out blank. The chairman must use '## ' section headers; re-run it.")
     model_ids = [s.strip() for s in args.model_ids.split(",") if s.strip()] or None
     out = build_report(bundle, template=Path(args.template).read_text(), slug=args.slug,
-                       date=args.date, raw_title=args.raw_title, mode=args.mode, tier=args.tier,
+                       date=args.date, raw_title=raw_title, mode=mode, tier=args.tier,
                        native_model=args.native_model, model_ids=model_ids)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)

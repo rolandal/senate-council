@@ -13,9 +13,10 @@ inferring the scenario from names dropped elsewhere in the prompt. Only 2 said
 Post-hoc content checks CANNOT catch this — confabulation is built to look real.
 The only robust guard is to verify the INPUT that was actually delivered. So this
 script checks the dispatched PROMPTS, not the responses: every member prompt must
-contain the framed question (matched on a whitespace-normalized fingerprint). Any
-prompt that doesn't — or that still carries an unfilled placeholder — fails the
-gate loudly, before the reduce/synthesis stage trusts a single ballot.
+contain the WHOLE framed question (compared case-insensitively with whitespace
+collapsed, so re-wrapping is fine but truncation is not). Any prompt that doesn't
+fails the gate loudly, before the reduce/synthesis stage trusts a single ballot.
+So does an empty prompt list: a gate that checked nothing has verified nothing.
 
 Run it right after building member prompts and before (or alongside) the quorum
 gate. The orchestrator already holds every prompt it dispatches; dump them as
@@ -34,7 +35,9 @@ import sys
 # Unfilled-template / empty-channel tells: if a prompt still contains one of these
 # where the question should be, the input never arrived.
 PLACEHOLDER_MARKERS = ("undefined", "{{framed", "{framed_question}", "{{question",
-                       "none\n", "null\n", "[object object]")
+                       "[object object]")
+# A "framed question" that normalizes to one of these never held a question.
+EMPTY_VALUES = ("undefined", "null", "none", "[object object]")
 
 
 def _norm(s):
@@ -43,39 +46,51 @@ def _norm(s):
 
 
 def fingerprint(framed, n=80):
-    """A distinctive normalized slice of the framed question to look for in prompts."""
+    """A short normalized slice of the framed question, for display in the report."""
     return _norm(framed)[:n]
 
 
-def check_prompt(prompt, fp):
-    """Return (ok, reason). A prompt is ok iff it carries the framed-question fingerprint."""
+def _is_unfilled(needle):
+    """True if the text to look for is itself an empty value or an unfilled template."""
+    return needle in EMPTY_VALUES or any(m in needle for m in PLACEHOLDER_MARKERS if m.startswith("{"))
+
+
+def check_prompt(prompt, needle):
+    """Return (ok, reason). A prompt is ok iff it contains `needle` (already normalized)."""
     np = _norm(prompt)
     if not np:
         return False, "empty prompt"
-    if fp and fp in np:
+    if needle and needle in np:
         return True, "ok"
     for marker in PLACEHOLDER_MARKERS:
         if marker in np:
             return False, f"framed question missing; found unfilled placeholder ({marker.strip()!r})"
-    return False, "framed question fingerprint not found in prompt"
+    return False, "framed question not found in prompt"
 
 
 def check_inputs(prompts, framed=None, fp=None):
-    fp = fp if fp is not None else fingerprint(framed or "")
-    if not fp:
+    """Gate: every prompt must contain the whole framed question (or `fp` if given)."""
+    needle = _norm(fp) if fp is not None else _norm(framed)
+    if not needle:
         raise ValueError("need a non-empty framed question or fingerprint to check against")
+    if _is_unfilled(needle):
+        raise ValueError(f"the framed question is itself an unfilled placeholder ({needle[:40]!r}); "
+                         "every broken prompt would match it")
+    if not isinstance(prompts, list) or not prompts:
+        return {"ok": False, "checked": 0, "passed": 0, "fingerprint": needle[:80],
+                "failures": [{"label": "(none)", "reason": "no prompts to check"}]}
     failures = []
     for i, p in enumerate(prompts):
         label = p.get("label", f"seat-{i}") if isinstance(p, dict) else f"seat-{i}"
         text = p.get("prompt", "") if isinstance(p, dict) else str(p)
-        ok, reason = check_prompt(text, fp)
+        ok, reason = check_prompt(text, needle)
         if not ok:
             failures.append({"label": label, "reason": reason})
     return {
         "ok": not failures,
         "checked": len(prompts),
         "passed": len(prompts) - len(failures),
-        "fingerprint": fp,
+        "fingerprint": needle[:80],
         "failures": failures,
     }
 
@@ -84,16 +99,18 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--prompts-file", required=True,
                     help="JSON array of dispatched prompts, each {label, prompt} (or a bare string)")
-    ap.add_argument("--framed-file", help="file holding the framed question (fingerprint is derived from it)")
-    ap.add_argument("--fingerprint", help="explicit fingerprint to require in every prompt (overrides --framed-file)")
+    ap.add_argument("--framed-file", help="file holding the framed question; every prompt must contain all of it")
+    ap.add_argument("--fingerprint", help="require this text in every prompt instead (overrides --framed-file)")
     args = ap.parse_args()
     prompts = json.loads(open(args.prompts_file).read())
     framed = open(args.framed_file).read() if args.framed_file else None
     result = check_inputs(prompts, framed=framed, fp=args.fingerprint)
     print(json.dumps(result, indent=2))
     if not result["ok"]:
-        print(f"\nINPUT GATE FAILED: {len(result['failures'])} of {result['checked']} seats did NOT receive "
-              f"the framed question. Do NOT trust this run — fix dispatch and re-convene.", file=sys.stderr)
+        what = (f"{len(result['failures'])} of {result['checked']} seats did NOT receive the framed question"
+                if result["checked"] else "no prompts were checked")
+        print(f"\nINPUT GATE FAILED: {what}. Do NOT trust this run — fix dispatch and re-convene.",
+              file=sys.stderr)
         raise SystemExit(1)
 
 

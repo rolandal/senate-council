@@ -27,8 +27,8 @@ Legacy triggers (`council this`, `war room this`, `pressure-test this`, `/counci
 
 ```bash
 echo 'sk-or-...' > ~/.claude/.openrouter-key && chmod 600 ~/.claude/.openrouter-key
-python3 ~/.claude/skills/llm-council/scripts/resolve_models.py --write --date $(date +%F)
 ```
+The roster ships resolved. When it is more than 30 days old the skill refreshes it (the newest model in each lab's top price tier) into the council home, `~/.claude/council/roster.md`, and tells you which seats changed. To refresh by hand: `python3 scripts/resolve_models.py --write`. Private seats and rules go in `~/.claude/council/overlay.md` (see the repo README).
 The skill reads the key from that file (or `OPENROUTER_API_KEY`). It **never** simulates models silently — the report banner states the real tier and exact model IDs.
 
 ## Output
