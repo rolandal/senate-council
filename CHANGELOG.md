@@ -1,5 +1,85 @@
 # Changelog
 
+## Unreleased · Gates that fail when they should
+
+A review found that four of the five gates passed on input they were built to
+reject. Every fix below has a regression test that failed first.
+
+- **`check_quorum.py`** — a seat has returned only if its row carries an answer.
+  A row with `ok: false` or blank `content` (which `council_models.py` emits for
+  every failed seat) no longer satisfies the gate, so losing all model seats is
+  caught again. Kind is read from the roster, so rows need not carry it. A seat
+  returned twice fails the gate. New report keys: `failed`, `duplicates`.
+- **`tally_ballots.py`** — with `--options A,B,C` the English article "a" was a
+  vote for A ("Negotiate a delayed start" counted as A). A one-letter option now
+  counts only when it leads the stance and is followed by punctuation, or when
+  exactly one "Option X" is named; anything else keeps its own bucket. An
+  explicit `ABSTAIN` is an abstention and can no longer lead the vote.
+  `**BALLOT:**`, `- BALLOT:`, `### BALLOT:` and `key: value` fields now parse.
+- **`check_inputs.py`** — an empty prompt list fails. The whole framed question
+  must be present, not its first 80 characters. `--fingerprint` is normalized. A
+  framed file that is itself a placeholder (`undefined`) is rejected.
+- **`council_models.py`** — a null, blank or empty-list answer is a failed seat
+  (retried once), not a success. List-of-parts content is joined. A 4xx other
+  than 408/429 is not retried (a retired model id is a 404). A roster of fewer
+  than 3 seats needs all of them, so one-model Mixed presets no longer exit
+  non-zero on success. The key is redacted from error text and a key file with a
+  second line is refused. Rows carry `kind: "model"`. Model seats get the same
+  ballot instruction as native seats.
+- **`render_report.py`** — runs on Python 3.9 (it was a syntax error before
+  3.12). The vote block follows the real tally, so YES/NO and open ballots
+  render, and abstentions are summed from both tally fields. `stanceLabels`,
+  `--slug` and `--mode` are HTML-escaped. Non-voting modes no longer show vote
+  metrics, stance chips or an empty "The Vote" section. A `###` sub-heading
+  stays inside its verdict section. Numbered lists with blank lines between
+  items render as one list. A simulated tier is shown in the banner. `--mode` is
+  required unless the bundle has committees. The title can come from the bundle
+  (`rawTitle`). `--slug` cannot leave `--out-dir`. A verdict with no
+  recommendation section exits non-zero. The leftover default stance labels are
+  gone.
+### Models roster: latest and greatest, automatically
+
+- **`resolve_models.py`** — "newest ID not on an exclude list" seated whatever
+  shipped last: a restricted security model at $40/$200 per million tokens, a
+  mid-tier Gemini, and in June a `-fast` variant that has since been retired (a
+  dead seat). The rule is now the newest model in the top price tier of the lab's
+  current wave, confirmed by a probe. Restricted, speed-tier and serving variants
+  (`cyber`, `fast`, `:batch`) are never seats. Each seat records its release date
+  and price. `--date` defaults to today and must be a date. `--write` refuses to
+  save fewer than 3 seats, so a failed refresh cannot erase a good roster.
+- **Council home** (`$COUNCIL_HOME`, default `~/.claude/council/`) — a refresh is
+  saved there, not into the checkout, so it no longer dirties the clone the skill
+  is installed from. The dispatcher and the detector prefer that copy. `--out`
+  writes elsewhere (how the bundled roster is refreshed).
+- **Auto-refresh** — a roster older than 30 days is refreshed before the run
+  instead of only warned about, and the user is told which seats changed.
+- **Bundled roster re-resolved 2026-12-30** — GPT-6.3 Astra, Gemini 4 Carbon,
+  Grok 4.7, Claude Fable 5.2, DeepSeek V4 Pro (0813). All five answered a live
+  round.
+- **`council_models.py`** — every call carries `max_tokens` (default 16000,
+  `--max-tokens`). Uncapped, OpenRouter priced each call at the model's full
+  output limit and refused the three dearest seats with 402 on an $8 balance. A
+  seat refused with 402 while its siblings were in flight gets one more turn
+  alone. HTTP errors keep the API's own message. Rows carry `http_status`.
+
+### Private seats without a private fork
+
+- **Local overlay** — `overlay.md` and `packs/` in the council home hold private
+  seats and standing rules (triggers → packs, context skills, deploy target).
+  `detect-providers.sh` reports the overlay path, now in every mode, and SKILL.md
+  Stage 0E applies it. Overlay seats pass through the same gates.
+
+### Star request
+
+- Kept, and it now works. `gh repo star` is not a gh command, so a yes ended in
+  an error. It uses the REST call, writes its marker before asking, skips people
+  who have already starred, and still acts only on an explicit yes.
+
+### Housekeeping
+
+- `docs/recaps/` is ignored. ARCHITECTURE no longer claims a pre-commit hook.
+- Tests: 169 → 255.
+
 ## v1.4 — 2026-07-02 · Gates everywhere, mechanical anonymization, resumable runs
 
 Ten smaller hardening/quality-of-life improvements, all additive and backward

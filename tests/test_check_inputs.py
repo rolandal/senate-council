@@ -61,10 +61,38 @@ def test_empty_prompt_fails():
 
 
 def test_whitespace_reformatting_still_matches():
-    """A prompt that re-wraps/indents the question must still pass (fingerprint is normalized)."""
-    reflowed = "  CORE   DECISION:   Should Daniel & Priya take a career-defining\ncross-country job offer..."
+    """A prompt that re-wraps/indents the whole question must still pass (matching is normalized)."""
+    reflowed = "  You are advisor X.\n\n" + FRAMED.replace(" ", "   ").replace("\n", "\n\n    ")
     result = ci.check_inputs([{"label": "x", "prompt": reflowed}], framed=FRAMED)
     assert result["ok"] is True
+
+
+def test_truncated_question_fails():
+    """The first line arriving is not the question arriving: the ballot spec is missing."""
+    truncated = "You are advisor X.\n\n" + FRAMED[:90] + " undefined"
+    result = ci.check_inputs([{"label": "x", "prompt": truncated}], framed=FRAMED)
+    assert result["ok"] is False
+    assert result["failures"][0]["label"] == "x"
+
+
+def test_no_prompts_fails():
+    """A gate that checked nothing has verified nothing."""
+    result = ci.check_inputs([], framed=FRAMED)
+    assert result["ok"] is False
+    assert result["checked"] == 0
+
+
+def test_explicit_fingerprint_is_normalized():
+    prompts = [{"label": "x", "prompt": _prompt_with_question("You are advisor X.")}]
+    assert ci.check_inputs(prompts, fp="CORE DECISION:  Should Daniel & Priya")["ok"] is True
+
+
+def test_placeholder_framed_question_is_rejected():
+    """If the framed file itself holds a placeholder, every broken prompt would 'match' it."""
+    import pytest
+    for bad in ("undefined", "null", " None \n", "{framed_question}"):
+        with pytest.raises(ValueError):
+            ci.check_inputs([{"label": "x", "prompt": f"THE FRAMED QUESTION:\n{bad}"}], framed=bad)
 
 
 def test_requires_a_fingerprint():

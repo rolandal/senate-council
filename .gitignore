@@ -23,6 +23,8 @@ build/
 # Local scratch / generated council outputs (live in ~/Documents/Local/council-log)
 scratchpad/
 *.local.md
+# Session recaps written by local agent hooks: they describe private work
+docs/recaps/
 
 # Knowledge-graph tooling state (graphify / GSD) — regenerable, local only
 graphify-out/

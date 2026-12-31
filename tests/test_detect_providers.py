@@ -126,3 +126,42 @@ def test_non_utf8_roster_still_prints_json_with_nulls(tmp_path):
     assert data["roster_resolved_at"] is None
     assert data["roster_age_days"] is None
     assert data["roster_stale"] is False
+
+
+# ---------------------------------------------------------------------------
+# Council home ($COUNCIL_HOME, default ~/.claude/council): refreshed roster + overlay
+# ---------------------------------------------------------------------------
+def test_refreshed_roster_in_council_home_is_the_one_measured(tmp_path):
+    """The bundled roster may be months old; a fresh copy in the council home is what runs."""
+    (tmp_path / "roster.md").write_text("---\nresolved_at: 2026-12-29\n---\n", encoding="utf-8")
+
+    data = run_detect(today="2026-12-30", env_overrides={"COUNCIL_HOME": str(tmp_path)})
+
+    assert data["roster_resolved_at"] == "2026-12-29"
+    assert data["roster_age_days"] == 1
+    assert data["roster_stale"] is False
+
+
+def test_overlay_path_reported_when_the_owner_has_one(tmp_path):
+    overlay = tmp_path / "overlay.md"
+    overlay.write_text("# private seats\n", encoding="utf-8")
+
+    data = run_detect(today="2026-12-30", env_overrides={"COUNCIL_HOME": str(tmp_path)})
+
+    assert data["overlay"] == str(overlay)
+
+
+def test_overlay_is_null_without_one(tmp_path):
+    data = run_detect(today="2026-12-30", env_overrides={"COUNCIL_HOME": str(tmp_path)})
+    assert data["overlay"] is None
+
+
+def test_overlay_survives_an_unreadable_roster(tmp_path):
+    (tmp_path / "roster.md").write_bytes(b"\xff\xfe not utf-8 \x80\x81")
+    overlay = tmp_path / "overlay.md"
+    overlay.write_text("# private seats\n", encoding="utf-8")
+
+    data = run_detect(today="2026-12-30", env_overrides={"COUNCIL_HOME": str(tmp_path)})
+
+    assert data["overlay"] == str(overlay)
+    assert data["roster_resolved_at"] is None

@@ -5,7 +5,7 @@
 ![Claude Code skill](https://img.shields.io/badge/Claude_Code-skill-da7756)
 ![modes](https://img.shields.io/badge/modes-5-00e87a)
 ![Senate](https://img.shields.io/badge/Senate-~36_seats-00b0ff)
-![tests](https://img.shields.io/badge/tests-169_passing-2ea44f)
+![tests](https://img.shields.io/badge/tests-255_passing-2ea44f)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 
 **Made by [Roland Ligtenberg](https://github.com/rolandal) &nbsp;·&nbsp; built with his agent [`roland.bot`](http://roland.bot) 🤖**
@@ -103,8 +103,9 @@ ln -s "$PWD/senate-council/skill" ~/.claude/skills/llm-council
 
 # 2. (optional) enable real-model debates
 echo 'sk-or-...' > ~/.claude/.openrouter-key && chmod 600 ~/.claude/.openrouter-key
-python3 ~/.claude/skills/llm-council/scripts/resolve_models.py --write --date $(date +%F)
 ```
+
+That is all: the models roster ships resolved and refreshes itself (see below).
 
 Then, in Claude Code:
 
@@ -120,6 +121,37 @@ council me senate
 - `fast` — cheaper member models, Opus chairman.
 - **Figures** — `swap taleb→musk`, `+naval +graham` (grow ≤8), or a triad (`startup`, `strategy`, `wisdom`, `systems`, `execution`, …).
 - `--deploy` — also publish the HTML verdict to a shareable URL.
+
+### The models roster tracks the frontier
+
+Models mode seats the **latest and greatest** model from each lab: the newest model in the lab's top price tier on OpenRouter, confirmed with a live probe. When the roster is more than 30 days old, the skill refreshes it before dispatching and tells you which seats changed. As resolved on 2026-12-30: GPT-6.3 Astra, Gemini 4 Carbon, Grok 4.7, Claude Fable 5.2 and DeepSeek V4 Pro.
+
+- **Cost.** Flagship seats are not cheap, and the roster follows them up. The roster file lists each seat's price per million tokens. A five-seat round on a one-paragraph question cost about $0.04 in testing; a long Senate brief costs more. Every call is capped at 16,000 output tokens (`--max-tokens`).
+- **Credit.** OpenRouter refuses a call whose worst case your balance cannot cover, and it counts calls still in flight. On a small balance the most expensive seats drop out first; the skill retries them alone and tells you if they still fail.
+- **Pinning.** A refresh is saved to `~/.claude/council/roster.md`, never into your clone. Edit a `model_id` there to pin a seat until the next refresh. `python3 skill/scripts/resolve_models.py --write` refreshes on demand.
+- **Privacy.** In Models, Mixed and Senate mode your framed question and its context are sent to OpenRouter and the labs behind each seat.
+
+### Private seats (overlay)
+
+Some seats do not belong in a public repository: lenses tuned to your employer, a client's context, where your verdicts get published. Keep them in the **council home** (`$COUNCIL_HOME`, default `~/.claude/council/`):
+
+```
+~/.claude/council/
+├── overlay.md              # your standing rules: triggers → packs, context skills, deploy target
+├── packs/styles/acme.md    # private packs, same format as skill/packs/
+└── roster.md               # the refreshed models roster (written by the skill)
+```
+
+`overlay.md` is plain instructions in your own words:
+
+```markdown
+When the question mentions Acme, the Acme app or our pricing tiers:
+- Styles: swap The Contrarian for **The Field Technician** (`packs/styles/acme.md`).
+- Stage 1: load the `acme-context` skill.
+- `--deploy`: publish to `~/sites/acme/public/council/<slug>/`.
+```
+
+The skill reads it at the start of every run and applies it only when its triggers match. Overlay seats pass through the same gates as built-in ones. The engine stays one public codebase; what is private stays on your machine.
 
 ---
 
@@ -143,11 +175,11 @@ The Senate swaps stages 2–4 for the caucus map-reduce shown above. Every membe
 | `skill/packs/` | the rosters — `figures/` (23) · `styles/` · `models/` · `mixed/` · `senate/` |
 | `skill/scripts/` | pure helpers — OpenRouter dispatch, ballot tally, committee sort, input gate, quorum gate, report renderer |
 | `skill/report-template.html` | the dark-glass report scaffold |
-| `tests/` | 169 tests — pack contracts, tally/committee/quorum/input-gate logic, renderer, golden snapshot |
+| `tests/` | 255 tests — pack contracts, tally/committee/quorum/input-gate logic, renderer, golden snapshot |
 | `ARCHITECTURE.md` · `CHANGELOG.md` | how it works · history |
 
 ```bash
-cd senate-council && .venv/bin/python -m pytest tests/ -q   # 169 passed
+cd senate-council && .venv/bin/python -m pytest tests/ -q   # 255 passed
 ```
 
 ---

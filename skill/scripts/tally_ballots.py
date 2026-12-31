@@ -4,10 +4,12 @@
 A member ends its response with one line:
   BALLOT: stance=<text> | confidence=<1-5> | reason=<one line>
 
-parse_ballot() extracts that line (last one wins, key names case-insensitive).
-A missing/unparseable line counts as an ABSTAIN — never raises. tally()
-aggregates parsed ballots into exact counts, the confidence spread per stance,
-and the leading stance. Stdlib only; usable as a library and from the CLI:
+parse_ballot() extracts that line (last one wins, key names case-insensitive,
+markdown decoration such as `**BALLOT:**` or a leading `- ` tolerated). A
+missing/unparseable line counts as an ABSTAIN — never raises. tally() aggregates
+parsed ballots into exact counts, the confidence spread per stance, and the
+leading stance. A stance of ABSTAIN is an abstention, never a stance that can
+lead. Stdlib only; usable as a library and from the CLI:
 
   python3 tally_ballots.py --responses-file responses.json
 """
@@ -17,25 +19,30 @@ import re
 from collections import Counter, defaultdict
 
 
+# "BALLOT:" at the start of a line, allowing markdown around it: "**BALLOT:**",
+# "**BALLOT**:", "### BALLOT:", "- BALLOT:", "> `BALLOT: …`".
+_BALLOT_LINE = re.compile(r"^[\s>#*_`\-•]*BALLOT[\s*_`]*:[\s*_`]*(.*)$", re.IGNORECASE)
+# One "key=value" field; models also write "key: value".
+_FIELD = re.compile(r"^[\s*_`]*([A-Za-z]+)[\s*_`]*[=:]\s*(.*)$", re.S)
+
+
 def parse_ballot(text):
     """Extract the last BALLOT line. Returns {stance, confidence, reason, ok}."""
     out = {"stance": None, "confidence": None, "reason": None, "ok": False}
-    if not text:
+    if not text or not isinstance(text, str):
         return out
-    ballot_line = None
+    body = None
     for line in text.splitlines():
-        # tolerate markdown wrapping (e.g. "**BALLOT: ...**", "> `BALLOT: ...`")
-        stripped = line.strip().strip("*_`> ").strip()
-        if re.match(r"BALLOT\s*:", stripped, re.IGNORECASE):
-            ballot_line = stripped  # keep the last match
-    if ballot_line is None:
+        m = _BALLOT_LINE.match(line)
+        if m:
+            body = m.group(1)  # keep the last match
+    if body is None:
         return out
-    body = re.sub(r"^BALLOT\s*:\s*", "", ballot_line, flags=re.IGNORECASE)
     fields = {}
     for part in body.split("|"):
-        if "=" in part:
-            k, _, v = part.partition("=")
-            fields[k.strip().lower()] = v.strip().strip("*_`").strip()
+        m = _FIELD.match(part)
+        if m:
+            fields[m.group(1).lower()] = m.group(2).strip().strip("*_`").strip()
     stance = fields.get("stance", "").strip()
     if not stance:
         return out
@@ -62,7 +69,10 @@ def canonicalize_stance(stance, options):
     'Option C — STRUCTURED…' while figures write 'C', and the exact-string tally
     counts them as different stances. Returns the matching option (as given in
     `options`) or None if no confident match — callers keep the raw stance then,
-    so nothing is silently dropped.
+    so an odd ballot shows up as its own bucket instead of being reassigned.
+
+    A one-letter option is also an English word ("a third path"), so a bare letter
+    only counts when it leads the stance and is followed by punctuation or the end.
     """
     if not stance or not options:
         return None
@@ -71,13 +81,17 @@ def canonicalize_stance(stance, options):
     for o in opts:                                            # 1) exact equality
         if t == o.lower():
             return o
-    for o in opts:                                            # 2) leading token, opt. "option " prefix
-        if re.match(rf"^(option\s+)?{re.escape(o.lower())}\b", t):
+    for o in opts:                                            # 2) leads the stance
+        ol = re.escape(o.lower())
+        after = r"\s*(?:$|[^\w\s])" if len(o) == 1 else r"\b"
+        if re.match(rf"^option\s+{ol}\b", t) or re.match(rf"^{ol}{after}", t):
             return o
-    for o in opts:                                            # 3) standalone token anywhere
-        if re.search(rf"\b{re.escape(o.lower())}\b", t):
-            return o
-    return None
+    def mention(o):                                           # 3) exactly one option named
+        ol = re.escape(o.lower())
+        return rf"\boption\s+{ol}\b" if len(o) == 1 else rf"\b{ol}\b"
+
+    named = [o for o in opts if re.search(mention(o), t)]
+    return named[0] if len(named) == 1 else None
 
 
 def tally(ballots, options=None):
@@ -95,6 +109,9 @@ def tally(ballots, options=None):
             abstain += 1
             continue
         stance = b["stance"]
+        if _norm(stance).startswith("abstain"):   # an explicit ABSTAIN is not a stance
+            abstain += 1
+            continue
         if options:
             canon = canonicalize_stance(stance, options)
             if canon is not None:
